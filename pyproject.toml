@@ -1,0 +1,12 @@
+[project]
+name = "minimax-h3-ollama-prompt"
+version = "0.1.0"
+description = "Generate MiniMax H3 prompts through a local Ollama server."
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+
+[project.urls]
+Repository = "https://github.com/congshanxia32-a11y/ComfyUI-minimax-h3-ollama-prompt"
+
+[tool.comfy]
+DisplayName = "MiniMax H3 Prompt Enhancer (Ollama)"
