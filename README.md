@@ -16,9 +16,16 @@ suggestive, and fade-to-black adult direction only; it does not generate
 explicit sexual acts, graphic anatomy, minors, ambiguous-age subjects, or
 coercive sexual content.
 
+Vision age estimation is conservative. An `ambiguous` Vision result is allowed
+when `adult_consent_confirmed` is enabled; an explicit minor or youthful-appearing
+result is still blocked.
+
 The node performs three local Ollama calls: Vision facts, story outline, and
 final English Ref2Video prompt. Connect the `english_prompt` output to the
 MiniMax H3 Ref2Video conditioning prompt input.
+
+`story_brief` is optional. Leave it blank to have the story stage infer one
+concise event from the visible reference facts.
 
 ## Recommended Promptor workflow
 
@@ -64,6 +71,13 @@ The prompt format is selected automatically from the connected references:
 
 `reference_roles` remains available for describing the role of each reference;
 use `Image1: ...`, `Image2: ...`, or `ref_image_0: ...` lines as needed.
+
+The Japanese idea is optional when a reference image is connected. The legacy
+Enhancer analyzes the image first and infers a short visible event before writing
+the final prompt. Promptor follows the same rule: leave `japanese_idea` blank
+when `vision_context` contains Vision Analyzer output. If neither text nor
+visual analysis is available, the node reports the missing source instead of
+guessing blindly.
 
 ## Output format
 

@@ -126,6 +126,21 @@ class PromptorNodeTests(unittest.TestCase):
         self.assertIn("subject_definitions:", result[0])
         self.assertIn("retention_analysis:", result[0])
 
+    def test_blank_idea_is_inferred_from_vision_context(self):
+        calls = []
+
+        def transport(url, model, messages, timeout):
+            calls.append(messages)
+            return {"message": {"content": "integrated_multimodal_description: [Shot 1] A grounded action.\n\noverall_soundscape: N/A\n\nnon_diegetic_music: N/A"}}
+
+        node = MiniMaxH3PromptorOllama(transport=transport)
+        result = node.generate(**promptor_kwargs(
+            japanese_idea="",
+            vision_context="[MEDIA_SIGNATURE: IMG1]\n\n[Image 1] An adult subject turns toward a window.",
+        ))
+        self.assertIn("integrated_multimodal_description:", result[0])
+        self.assertIn("infer one concise", calls[0][0]["content"].lower())
+
     def test_explicit_fl2va_reports_missing_second_frame(self):
         node = MiniMaxH3PromptorOllama(transport=lambda *args: {"message": {"content": "unused"}})
         result = node.generate(**promptor_kwargs(

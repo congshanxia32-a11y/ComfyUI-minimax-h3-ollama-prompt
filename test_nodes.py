@@ -12,6 +12,7 @@ from nodes import (
     MATURE_CONTENT_SYSTEM_PROMPT,
     MiniMaxH3PromptEnhancerOllama,
     build_event_anchor_payload,
+    build_inferred_event_payload,
     build_final_system_prompt,
     build_user_payload,
     build_vision_payload,
@@ -206,6 +207,11 @@ class PromptHelpersTests(unittest.TestCase):
             "A woman walks.",
         )
 
+    def test_inferred_event_payload_uses_vision_facts_when_idea_is_blank(self):
+        payload = build_inferred_event_payload("A clearly adult subject turns toward a window.")
+        self.assertIn("Infer the core event", payload)
+        self.assertIn("clearly adult subject", payload)
+
     def test_extract_event_anchor_accepts_plain_english_response(self):
         self.assertEqual(
             extract_event_anchor({"message": {"content": "A woman walks."}}),
@@ -365,6 +371,16 @@ class NodeFlowTests(unittest.TestCase):
         self.assertEqual(len(self.fake_calls), 3)
         self.assertIn("image facts", self.fake_calls[2]["messages"][1]["content"])
         self.assertIn("A woman walks", self.fake_calls[2]["messages"][1]["content"])
+
+    def test_generate_with_image_infers_blank_idea_from_vision(self):
+        result = self.node.generate(
+            **make_generate_kwargs(japanese_idea="", model="prompt-model"),
+            ref_image_0=torch.zeros((1, 8, 8, 3), dtype=torch.float32),
+        )
+        self.assertEqual(len(result), 1)
+        self.assertIn("English prompt", result[0])
+        self.assertEqual(len(self.fake_calls), 3)
+        self.assertIn("Infer the core event", self.fake_calls[1]["messages"][1]["content"])
 
     def test_generate_automatically_uses_ref2va_for_multiple_references(self):
         result = self.node.generate(

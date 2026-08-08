@@ -73,6 +73,11 @@ who does what and in what order. Vision analysis provides visual source facts on
 must not replace that event. Do not invent extra characters, objects, actions, subtitles,
 logos, or watermarks.
 
+The Japanese idea may be blank. When it is blank, infer one concise, physically
+plausible core event from the supplied vision analysis and reference roles. Keep the
+inference grounded in visible subjects, poses, objects, and setting; do not invent hidden
+details, a backstory, or extra characters.
+
 Describe picture and sound in playback order. Maintain identity, wardrobe, props,
 lighting, geometry, screen direction, and physical causality. Use concrete camera
 language. Give speakers stable IDs such as (S1), and put only exact requested spoken
@@ -241,8 +246,10 @@ def _user_payload(
         "controls": controls,
     }
     return (
-        "Write the final MiniMax H3 prompt from this source data. Preserve the literal "
-        "requested event in japanese_idea. Use vision_analysis only for compatible facts.\n\n"
+        "Write the final MiniMax H3 prompt from this source data. If japanese_idea is "
+        "non-empty, preserve its requested event. If it is empty, infer the core event "
+        "from vision_analysis and reference roles. Use vision_analysis only for visible "
+        "facts and continuity.\n\n"
         + json.dumps(source, ensure_ascii=False, indent=2)
     )
 
@@ -360,7 +367,7 @@ class MiniMaxH3PromptorOllama:
                 "temperature": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 1.5, "step": 0.05}),
                 "max_tokens": ("INT", {"default": 4096, "min": 256, "max": 8192, "step": 128}),
                 "task_type": (TASK_TYPE_OPTIONS, {"default": "Auto"}),
-                "japanese_idea": ("STRING", {"default": "", "multiline": True}),
+                "japanese_idea": ("STRING", {"default": "", "multiline": True, "placeholder": "Optional; leave blank to infer the event from Vision analysis.", "tooltip": "Optional Japanese event. Leave blank when vision_context contains the reference analysis; the prompt writer will infer a grounded event.",}),
                 "vision_context": ("STRING", {"default": "", "multiline": True, "forceInput": True}),
                 "duration_seconds": ("INT", {"default": 5, "min": 1, "max": 15}),
                 "reference_roles": ("STRING", {"default": "<Picture 1>: subject identity and wardrobe.\n<Picture 2>: end frame, scene, or lighting.\n<Picture 3>: optional prop or style detail.", "multiline": True}),
@@ -398,12 +405,16 @@ class MiniMaxH3PromptorOllama:
         dialogue_text: str, voice_description: str,
     ):
         try:
-            if not (japanese_idea or "").strip():
-                raise ValueError("Japanese idea is empty. Enter the event to animate.")
             if not (model or "").strip():
                 raise ValueError("Ollama model name is empty.")
             task = detect_task_type(task_type, vision_context)
             image_count, has_video, analysis = parse_media_signature(vision_context)
+            japanese_idea = (japanese_idea or "").strip()
+            if not japanese_idea and not analysis:
+                raise ValueError(
+                    "Japanese idea is empty and vision_context has no analysis. "
+                    "Enter an idea or connect the Vision Analyzer output."
+                )
             _validate_task_media(task, image_count, has_video)
             controls = {
                 "character_context": character_context or "",

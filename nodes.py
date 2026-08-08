@@ -163,6 +163,15 @@ Japanese idea. Return only the English event sentences and no JSON or heading.
 """
 
 
+INFERRED_EVENT_SYSTEM_PROMPT = """You infer one concise English video event from visual-reference facts.
+Use only visible subjects, poses, objects, and setting supplied in the facts. Describe
+a plausible short action that can begin from the reference image without inventing
+hidden anatomy, extra characters, a backstory, or a different location. If the image
+shows a person at rest, choose a subtle natural action such as looking, turning,
+breathing, or adjusting a visible prop. Return only one or two English event sentences
+and no JSON, heading, or camera directions."""
+
+
 def build_vision_payload(
     instruction: str,
     *,
@@ -209,6 +218,15 @@ def build_event_anchor_payload(japanese_idea: str) -> str:
         "story from any image because no image is part of this step. Return only "
         "one or two English event sentences.\n\nJapanese idea:\n"
         + (japanese_idea or "").strip()
+    )
+
+
+def build_inferred_event_payload(vision_facts: str) -> str:
+    return (
+        "Infer the core event from these Vision facts. Keep it short, visibly grounded, "
+        "and suitable for a MiniMax H3 video prompt. Do not treat uncertain facts as "
+        "true. Return only one or two English event sentences.\n\nVision facts:\n"
+        + (vision_facts or "").strip()
     )
 
 
@@ -588,7 +606,7 @@ class MiniMaxH3PromptEnhancerOllama:
                 "model": (model_choices, {"default": "qwen3:32b", "tooltip": "英語プロンプトを生成するOllamaモデルを選択します。"}),
                 "timeout_seconds": ("INT", {"default": 120, "min": 10, "max": 600, "tooltip": "Ollama通信のタイムアウト時間（秒）です。"}),
                 "system_prompt": ("STRING", {"default": DEFAULT_SYSTEM_PROMPT, "multiline": True, "tooltip": "最終プロンプト生成に使うシステム指示です。出力は英語のままです。"}),
-                "japanese_idea": ("STRING", {"default": "", "multiline": True, "tooltip": "英語プロンプトへ変換する日本語の動画アイデアを入力します。"}),
+                "japanese_idea": ("STRING", {"default": "", "multiline": True, "placeholder": "任意。空欄なら接続画像からVisionでイベントを推定します。", "tooltip": "任意の日本語動画アイデアです。空欄の場合は、接続した参照画像をVisionで解析してイベントを自動推定します。画像もない場合のみ必須です。"}),
                 "character_context": ("STRING", {"default": "", "multiline": True, "tooltip": "登場人物・キャラクターの外見や設定を入力します。"}),
                 "location_context": ("STRING", {"default": "", "multiline": True, "tooltip": "場所・背景・環境の補足を入力します。"}),
                 "additional_instruction": ("STRING", {"default": "", "multiline": True, "tooltip": "プロンプト生成への追加指示を入力します。"}),
@@ -669,10 +687,10 @@ class MiniMaxH3PromptEnhancerOllama:
         ref_image_7: Optional[object] = None,
         ref_image_8: Optional[object] = None,
     ):
-        if not (japanese_idea or "").strip():
-            raise ValueError("Japanese idea is empty. Enter the event to animate.")
         if not (model or "").strip():
             raise ValueError("Ollama model is empty. Enter a text model name.")
+
+        japanese_idea = (japanese_idea or "").strip()
 
         role_map = parse_reference_roles(reference_roles)
         source_images = []
@@ -708,31 +726,21 @@ class MiniMaxH3PromptEnhancerOllama:
                 )
             )
 
+        if not japanese_idea and not source_images:
+            raise ValueError(
+                "Japanese idea is empty and no reference image is connected. "
+                "Enter an idea or connect at least one IMAGE for Vision inference."
+            )
+
         # The downstream H3 node determines the actual conditioning path. The
         # prompt format follows the connected reference count automatically.
         generation_mode = (
             "I2VA" if len(source_images) == 1 else "Ref2VA" if source_images else "I2VA"
         )
 
-        try:
-            event_response = self.transport(
-                ollama_url,
-                model,
-                [
-                    {"role": "system", "content": EVENT_ANCHOR_SYSTEM_PROMPT},
-                    {"role": "user", "content": build_event_anchor_payload(japanese_idea)},
-                ],
-                int(timeout_seconds),
-            )
-            event_anchor = extract_event_anchor(event_response)
-        except Exception as exc:
-            raise ValueError(
-                f"Japanese event extraction failed with Ollama model '{model}': {exc}"
-            ) from exc
-
         image_description = ""
         reference_facts: List[Dict[str, str]] = []
-        if source_images and image_analysis_enabled:
+        if source_images and (image_analysis_enabled or not japanese_idea):
             selected_vision_model = (vision_model or "").strip() or model.strip()
             try:
                 for label, source_image, role in source_images:
@@ -763,6 +771,31 @@ class MiniMaxH3PromptEnhancerOllama:
                     f"Vision analysis failed using '{selected_vision_model}'. "
                     f"Check that the Ollama model supports images: {exc}"
                 ) from exc
+
+        try:
+            if japanese_idea:
+                event_system = EVENT_ANCHOR_SYSTEM_PROMPT
+                event_payload = build_event_anchor_payload(japanese_idea)
+            else:
+                event_system = INFERRED_EVENT_SYSTEM_PROMPT
+                event_payload = build_inferred_event_payload(
+                    "\n\n".join(
+                        f"[{item['label']}] {item['facts']}" for item in reference_facts
+                    )
+                )
+            event_response = self.transport(
+                ollama_url,
+                model,
+                [
+                    {"role": "system", "content": event_system},
+                    {"role": "user", "content": event_payload},
+                ],
+                int(timeout_seconds),
+            )
+            event_anchor = extract_event_anchor(event_response)
+        except Exception as exc:
+            stage = "Japanese event extraction" if japanese_idea else "Vision event inference"
+            raise ValueError(f"{stage} failed with Ollama model '{model}': {exc}") from exc
 
         settings = {
             "reference_roles": reference_roles or "",

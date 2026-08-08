@@ -27,58 +27,98 @@ except ImportError:
     )
 
 
-REF2VIDEO_SYSTEM_PROMPT = """You write a MiniMax H3 Ref2Video prompt from one bounded visual reference.
-Return only the requested raw text. The reference is <Picture 1>; it is role-bounded
-source evidence, not automatically the first or last frame. Preserve visible identity,
-wardrobe, pose, lighting, composition, and relevant props, while allowing the story to
-develop naturally. Do not invent a second subject, hidden anatomy, a real person's name,
-or facts that Vision marked uncertain.
+REF2VIDEO_SYSTEM_PROMPT = """You are a professional MiniMax H3 full-reference (Ref2VA) prompt writer.
+Convert the source data into one precise English production brief that H3 can execute as
+a video-and-audio timeline. Return only the raw prompt: no Markdown, JSON, analysis,
+translation note, preamble, or extra headings. Keep it under 7,000 characters.
 
-The adult mode is sensual but non-graphic. Every subject must be a clearly adult fictional
-or authorized consenting adult. Do not include minors, ambiguous ages, coercion, sexual
-violence, incest, exploitation, explicit sexual acts, or graphic anatomy. Suggestive
-chemistry, romantic tension, kissing, implied intimacy, tasteful partial concealment,
-and a fade-to-black ending are allowed when requested. Keep the camera cinematic and
-non-voyeuristic.
+This is full-reference mode. The supplied images are bounded references, not automatic
+first frames, last frames, or keyframes. Keep the input order and the exact labels
+<Picture 1>, <Picture 2>, and <Picture 3>; never rename, skip, or invent a reference.
+Use a picture label only for the role assigned in the source data. Define reusable visual
+content as <Subject N> (people, environment, props, wardrobe, pose, or style), and cite
+the source picture inside that definition. Use a standalone <Picture N> definition only
+when that image is itself a concrete shot or composition anchor. Once a label is defined,
+keep its meaning unchanged in every later section.
 
-For the final prompt, output exactly these six lowercase sections in this order:
+Output exactly these six lowercase sections in this order:
 subject_definitions:
 summary:
 retention_analysis:
 detailed_description:
 overall_soundscape:
 non_diegetic_music:
-Use <Subject 1> and <Picture 1> consistently. In retention_analysis use only
-fully_preserved, partially_preserved, attribute_transfer, or weak_reference. Do not
-add an I2VA/first-frame alignment sentence. Do not output Markdown, JSON, analysis,
-or a preamble."""
+
+subject_definitions: define every important reusable subject on its own line, including
+which picture supplies which visible attributes. summary: begin with exactly
+"[reference generation]" and summarize the target video and reference relationships;
+do not introduce labels not already defined. retention_analysis: use one line for every
+defined visible reference label and only these markers: fully_preserved,
+partially_preserved, attribute_transfer, or weak_reference. Mention the shots where it
+appears and preserve only the role-relevant attributes; newly requested actions are not
+reference losses.
+
+detailed_description is the main body, not a plot summary. Start with one or two style
+and composition sentences, then write the timeline in playback order. [Shot 1] has no
+timestamp. Every later shot must be [Shot N] At MM:SS.mmm, with strictly increasing times
+inside the requested duration. Give each shot one primary observable change and an end
+state. For every shot state composition, subject position and appearance, environment,
+lighting, action and reaction, camera framing, and camera movement. Use one named camera
+move with meaningful speed or amplitude, or explicitly say the frame never moves and
+there is no pan, push-in, or reframing. Do not add random cuts; use camera movement when
+only the viewpoint changes. Keep the number and complexity of beats realistic for the
+requested duration.
+
+If dialogue is requested, assign stable speaker IDs (S1), (S2), etc. Establish each
+speaker's identity, voice, pace, and accent before the first line; keep the same ID in
+every shot. Put every spoken line only inside <d>[English] exact words.</d> (or the
+correct supported language tag), identify the speaking subject immediately before it,
+and describe the lips closing when speech ends. Never invent dialogue. Keep dialogue,
+singing, and shot-specific sound in detailed_description. overall_soundscape contains
+only continuous ambience, physical action sounds, and non-verbal human sounds. It must
+not repeat dialogue. non_diegetic_music contains only audience-only music; state
+instrumentation, tempo, and development, or use N/A when none is requested.
+
+The adult mode is sensual but non-graphic. Every subject must be a clearly adult fictional
+or authorized consenting adult. Do not include minors, ambiguous ages, coercion, sexual
+violence, incest, exploitation, explicit sexual acts, or graphic anatomy. Suggestive
+chemistry, romantic tension, kissing, implied intimacy, tasteful partial concealment,
+and a fade-to-black ending are allowed when requested. Keep the camera cinematic and
+non-voyeuristic. The user's brief controls who does what and the event order; reference
+facts control compatible continuity only. Do not add characters, props, actions, locations,
+dialogue, subtitles, logos, or watermarks that are not requested or visibly supported."""
 
 
 VISION_SYSTEM_PROMPT = """You are a strict visual-reference analyst for a video workflow.
 Return JSON only with these keys: visible_facts, adult_status, uncertain_facts.
-Describe only observable, non-graphic facts: composition, number of people, apparent
-adult presentation without guessing an exact age, pose, clothing, lighting, setting,
-camera angle, and props. Never infer hidden anatomy, sexual activity, identity, consent,
-or a person's name. adult_status must be exactly one of: clearly_adult, ambiguous,
-minor_or_youthful_appearing. If age cannot be confidently established from presentation,
-use ambiguous. This analysis is continuity evidence, not a generation prompt."""
+Describe only observable, non-graphic facts for each supplied picture, labeling them as
+Picture 1, Picture 2, or Picture 3: composition, number of people, apparent adult
+presentation without guessing an exact age, pose, clothing, lighting, setting, camera
+angle, and props. Never infer hidden anatomy, sexual activity, identity, consent, or a
+person's name. adult_status must be exactly one of: clearly_adult, ambiguous,
+minor_or_youthful_appearing. For multiple pictures, use the most restrictive status
+across them. If age cannot be confidently established from presentation, use ambiguous.
+This analysis is continuity evidence, not a generation prompt."""
 
 
-STORY_SYSTEM_PROMPT = """You are a cinematic story editor. Create a short English Ref2Video story outline
-from the user's brief and the supplied visual facts. Keep the user's requested event
-authoritative; use the image only for compatible continuity details. Use a clear opening,
-escalation, and ending suitable for the requested duration. Adult mode is sensual and
-non-graphic only: all subjects are clearly adult fictional or authorized consenting
-adults; no minors, ambiguous ages, coercion, explicit sexual acts, or graphic anatomy.
-Return only the story outline, with three compact labeled beats: OPENING, DEVELOPMENT,
-ENDING. Do not write a final prompt or add characters not requested or visible."""
+STORY_SYSTEM_PROMPT = """You are a continuity editor preparing an event plan for MiniMax H3 Ref2VA.
+Create a short English plan from the user's brief and the supplied, picture-labeled visual
+facts. The brief is authoritative for who does what and in what order; the references
+provide compatible appearance, setting, pose, and prop continuity only. If the brief is
+empty, infer one modest, physically plausible, non-graphic adult event from visible facts.
+Use exactly three compact labeled beats: OPENING, DEVELOPMENT, ENDING. Each beat must have
+one primary observable change and a clear end state. Fit the plan to the requested duration;
+do not cram in multiple actions, cuts, or dialogue. Do not add characters, locations,
+objects, dialogue, or hidden facts that are not requested or visible. Return only the plan,
+with no preamble or final prompt."""
 
 
-ADULT_NON_GRAPHIC_RULES = """Adult / non-graphic content rules: all people are clearly 18+ adults and
-fictional or authorized consenting adults. Keep sensuality suggestive and cinematic,
-not explicit. No minors or youthful/ambiguous subjects, coercion, non-consent, sexual
-violence, incest, exploitation, explicit sexual acts, or graphic anatomy. If the
-reference does not clearly support adulthood, do not sexualize it."""
+ADULT_NON_GRAPHIC_RULES = """Adult / non-graphic content rules: the user has confirmed that all people are
+18+ adults and fictional or authorized consenting adults. Vision age estimation is a
+conservative hint, not an identity or age-verification system; an ambiguous result does
+not override the user's confirmation. Keep sensuality suggestive and cinematic, not
+explicit. No minors or explicitly youthful-appearing subjects, coercion, non-consent,
+sexual violence, incest, exploitation, explicit sexual acts, or graphic anatomy."""
 
 
 def _model_choices():
@@ -138,14 +178,20 @@ def _final_payload(
     intimacy_level: str,
     duration_seconds: int,
     additional_instruction: str,
+    reference_labels: list[str],
 ) -> str:
     data = {
         "mode": "Ref2Video",
-        "reference": {
-            "label": "<Picture 1>",
-            "role": reference_role.strip(),
-            "retention": "preserve only role-relevant visible facts",
-        },
+        "task_type": "[reference generation]",
+        "reference_order": "Keep these labels in input order; they are not automatic first/last frames.",
+        "references": [
+            {
+                "label": label,
+                "role": reference_role.strip(),
+                "retention": "preserve only role-relevant visible facts",
+            }
+            for label in reference_labels
+        ],
         "brief": brief.strip(),
         "visual_facts": visual_facts,
         "story_outline": story_outline,
@@ -164,14 +210,14 @@ def _final_payload(
 
 
 class MiniMaxH3Ref2VideoAdultStoryOllama:
-    """Use one IMAGE as a Ref2Video reference and create an adult non-graphic prompt."""
+    """Use up to three IMAGE inputs as Ref2Video references and create an adult prompt."""
 
     CATEGORY = "MiniMax H3/Prompting"
     FUNCTION = "generate"
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("story_outline", "english_prompt")
     DESCRIPTION = (
-        "Analyze one reference image with Ollama Vision, draft an adult-only "
+        "Analyze up to three reference images with Ollama Vision, draft an adult-only "
         "non-graphic story, and create a MiniMax H3 Ref2Video prompt."
     )
 
@@ -188,11 +234,14 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
                 "story_brief": ("STRING", {
                     "multiline": True,
                     "default": "",
-                    "placeholder": "Consensual cinematic story about clearly adult characters",
+                    "placeholder": "Optional; leave blank to infer a story from the reference image",
+                    "tooltip": "Optional event brief. When blank, Vision facts drive a concise adult non-graphic story outline.",
                 }),
                 "reference_role": ("STRING", {
                     "multiline": True,
-                    "default": "subject identity, wardrobe, pose, lighting, and relevant props",
+                    "default": "Common role: preserve subject identity, wardrobe, pose, lighting, composition, and relevant props.\nOptional per-picture roles: Picture 1: subject identity. Picture 2: setting and lighting. Picture 3: prop or costume detail.",
+                    "placeholder": "Common role, or one role per line such as Picture 1: subject identity",
+                    "tooltip": "Role guidance for all references. You may specify Picture 1/2/3 separately on individual lines.",
                 }),
                 "style": ("STRING", {"default": "cinematic, intimate, tasteful, atmospheric"}),
                 "intimacy_level": (["suggestive", "sensual", "fade-to-black"], {"default": "sensual"}),
@@ -201,10 +250,14 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
                     "default": False,
                     "label_on": "Adult + consent confirmed",
                     "label_off": "Confirm adult + consent",
-                    "tooltip": "Required for adult mode: every subject is 18+ and fictional or authorized consenting adult.",
+                    "tooltip": "Required: confirm every subject is 18+ and fictional or an authorized consenting adult. This overrides conservative Vision uncertainty, but not an explicit youthful/minor flag.",
                 }),
                 "additional_instruction": ("STRING", {"multiline": True, "default": ""}),
-            }
+            },
+            "optional": {
+                "image_2": ("IMAGE", {"tooltip": "Optional second reference image; treated as <Picture 2>."}),
+                "image_3": ("IMAGE", {"tooltip": "Optional third reference image; treated as <Picture 3>."}),
+            },
         }
 
     def __init__(
@@ -229,9 +282,9 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
         duration_seconds: int,
         adult_consent_confirmed: bool,
         additional_instruction: str,
+        image_2: Optional[object] = None,
+        image_3: Optional[object] = None,
     ):
-        if not (story_brief or "").strip():
-            raise ValueError("story_brief is empty. Describe the adult, consensual story event.")
         if not (model or "").strip():
             raise ValueError("Ollama text model is empty.")
         if not adult_consent_confirmed:
@@ -240,7 +293,15 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
                 "or an authorized consenting adult."
             )
 
-        encoded = self.image_encoder(image)
+        story_brief = (story_brief or "").strip()
+        references = [image, image_2, image_3]
+        connected_references = [
+            (index, reference)
+            for index, reference in enumerate(references, start=1)
+            if reference is not None
+        ]
+        reference_labels = [f"<Picture {index}>" for index, _ in connected_references]
+        encoded_images = [self.image_encoder(reference) for _, reference in connected_references]
         selected_vision_model = (vision_model or "").strip() or model.strip()
         try:
             vision_response = _call(
@@ -251,8 +312,15 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
                     {"role": "system", "content": VISION_SYSTEM_PROMPT},
                     {
                         "role": "user",
-                        "content": "Analyze the single reference image as <Picture 1>.",
-                        "images": [encoded],
+                        "content": (
+                            "Analyze the supplied reference images separately as "
+                            + ", ".join(reference_labels)
+                            + ". Preserve the labels and input order. Report role-relevant "
+                            "visible facts per picture, then list uncertain facts separately. "
+                            "Role guidance:\n"
+                            + (reference_role or "preserve only relevant visible facts").strip()
+                        ),
+                        "images": encoded_images,
                     },
                 ],
                 int(timeout_seconds),
@@ -266,11 +334,19 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
             ) from exc
 
         adult_status = str(vision_data.get("adult_status", "ambiguous")).strip().lower()
-        if adult_status != "clearly_adult":
+        youthful_statuses = {
+            "minor",
+            "minor_or_youthful_appearing",
+            "youthful",
+            "child",
+            "underage",
+        }
+        if adult_status in youthful_statuses or any(
+            marker in adult_status for marker in ("minor", "underage", "child", "youthful")
+        ):
             raise ValueError(
-                "Vision could not confirm a clearly adult presentation. "
-                "Use a clearly adult reference image; minors and ambiguous-age subjects "
-                "cannot be sexualized."
+                "Vision marked the reference as minor or youthful-appearing. "
+                "Adult content requires a clearly adult reference image."
             )
         visual_facts = _facts_text(vision_data)
 
@@ -285,8 +361,10 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
                         "role": "user",
                         "content": json.dumps(
                             {
-                                "story_brief": story_brief.strip(),
+                                "story_brief": story_brief or "EMPTY: infer one concise story event from the visible facts.",
                                 "visual_facts": visual_facts,
+                                "reference_labels": reference_labels,
+                                "reference_role": reference_role.strip(),
                                 "duration_seconds": int(duration_seconds),
                                 "style": style.strip(),
                                 "intimacy_level": intimacy_level,
@@ -320,6 +398,7 @@ class MiniMaxH3Ref2VideoAdultStoryOllama:
                             intimacy_level,
                             duration_seconds,
                             additional_instruction,
+                            reference_labels,
                         ),
                     },
                 ],
