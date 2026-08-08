@@ -2,6 +2,24 @@
 
 This custom node converts a Japanese video idea and optional image references into an English MiniMax H3 prompt through a local Ollama server.
 
+## One-image Ref2Video adult story node
+
+`MiniMax H3 Ref2Video Adult Story (Ollama)` accepts one `IMAGE`, sends it to an
+Ollama Vision model, drafts a three-beat story, and returns a Ref2Video prompt
+with the six H3 sections plus the story outline as a separate output. The one
+image is always treated as role-bounded `<Picture 1>` evidence, not as an
+automatic first frame.
+
+Set `adult_consent_confirmed` only when every visible subject is clearly 18+
+and fictional or an authorized consenting adult. This node supports sensual,
+suggestive, and fade-to-black adult direction only; it does not generate
+explicit sexual acts, graphic anatomy, minors, ambiguous-age subjects, or
+coercive sexual content.
+
+The node performs three local Ollama calls: Vision facts, story outline, and
+final English Ref2Video prompt. Connect the `english_prompt` output to the
+MiniMax H3 Ref2Video conditioning prompt input.
+
 ## Recommended Promptor workflow
 
 The original single-node enhancer remains available. For new I2VA, FL2VA, and
@@ -120,3 +138,4 @@ reference-conditioning path through the refinement pass. Start with a 1.5x
 scale and modest audio denoise (about 0.25-0.5), then tune against the
 specific H3 workflow. The upscaler does not replace the need to select the
 matching I2VA, FL2VA, or Ref2VA conditioning path.
+
