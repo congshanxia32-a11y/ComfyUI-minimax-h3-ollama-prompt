@@ -18,53 +18,92 @@ FALLBACK_MODEL_CHOICES = [
     RECOMMENDED_TEXT_MODEL,
 ]
 
+GENERATION_MODES = ("I2VA", "FL2VA", "Ref2VA")
+MAX_REFERENCE_IMAGES = 9
+
+
+def final_shot_number(shot_structure: str) -> int:
+    return {"two shots": 2, "three shots": 3}.get(shot_structure, 1)
+
 I2VA_REFERENCE_INSTRUCTION = (
     "For the target video, at 0.00 seconds into the target video, "
     "<Picture 1> (from [Shot 1]) is fully referenced."
 )
 
-MINIMAX_H3_GUIDE_SYSTEM_PROMPT = """Follow the official MiniMax H3 Video Prompt Writing Guide for T2VA/I2VA.
 
-This node has no full-reference asset list. With no IMAGE input, write T2VA
-format. With an IMAGE input, write I2VA format and treat the image as Picture 1
-and the actual first frame. Do not use the full-reference six-section format:
-do not output subject_definitions, summary, retention_analysis,
-detailed_description, or full-reference <Subject N>/<Video N>/<Audio N> labels.
+def fl2va_reference_instruction(duration_seconds: float, final_shot_number: int = 1) -> str:
+    duration = max(0.1, float(duration_seconds))
+    shot_number = max(1, int(final_shot_number))
+    return (
+        "How the reference pictures align with the target video — Picture 1 "
+        "(from Shot 1) aligns with the 0.00-second mark of the target video; "
+        f"Picture 2 (from Shot {shot_number}) aligns with the {duration:.2f}-second mark "
+        "of the target video."
+    )
 
-Return only one plain-English generation prompt with these three top-level
-fields, in this exact order:
+MINIMAX_H3_GUIDE_SYSTEM_PROMPT = """Follow the official MiniMax H3 Video Prompt Writing Guide and the selected mode template below.
 
+Return only the raw English generation prompt. Do not return JSON, Markdown
+fences, analysis, translation notes, refusal text, or a preamble. Keep the
+prompt under 7,000 characters.
+
+Describe what the camera sees and what the audience hears in playback order.
+Preserve the user's requested event as authoritative. Do not invent extra
+characters, objects, actions, subtitles, logos, or watermarks. Use natural
+camera language such as Push In, Pull Out, Pan Left, Pan Right, Truck Left,
+Truck Right, Tilt Up, Tilt Down, Arc Shot, Tracking Shot, Static Shot, Zoom In,
+and Zoom Out. Give speakers stable IDs such as (S1), and put only the exact
+requested spoken words inside tags such as <d>[English] ...</d>. Never put a
+timestamp on [Shot 1]. Every later shot timestamp must be strictly increasing
+and use the form [Shot N] At 00:03.500, ...
+
+When an audio control is disabled, reflect that inside the required output
+fields: use non_diegetic_music: N/A for disabled BGM and omit disabled dialogue
+or sound effects. Never append a separate audio-constraints section.
+"""
+
+
+MODE_PROMPT_INSTRUCTIONS = {
+    "I2VA": """Mode: I2VA (Image-to-Video-and-Audio).
+<Picture 1> is the exact first frame. Begin with the required alignment
+instruction, followed by one blank line. Then output exactly these three
+fields, in this order, using lowercase field names:
 integrated_multimodal_description: [Shot 1] ...
 
 overall_soundscape: ...
 
 non_diegetic_music: ...
+Start [Shot 1] from the visible composition, subject, styling, and environment
+in <Picture 1>, then develop naturally forward. Use N/A for an explicitly
+absent non-diegetic music track.""",
+    "FL2VA": """Mode: FL2VA (First-and-Last-Frame-to-Video-and-Audio).
+Picture 1 is the exact opening state and Picture 2 is the exact ending state.
+Begin with the required alignment instruction, followed by one blank line.
+Then output exactly these three fields in order:
+integrated_multimodal_description: [Shot 1] ...
 
-The integrated_multimodal_description is the main audiovisual timeline. Begin
-with the requested visual style and composition, then describe visible actions,
-state changes, reactions, dialogue, singing, and synchronized diegetic sound
-in playback order. Preserve the reference identity, clothing, materials,
-lighting, props, spatial relationships, and the user's requested event.
+overall_soundscape: ...
 
-Use [Shot 1] without a timestamp. For later shots, use increasing cut times
-only when the selected shot structure requires them. Write camera movement as
-natural English using official vocabulary such as Push In, Pull Out, Pan Left,
-Pan Right, Truck Left, Truck Right, Tilt Up, Tilt Down, Arc Shot, Tracking Shot,
-Static Shot, Zoom In, and Zoom Out; include amplitude or speed only when useful.
-
-Give every speaking or singing subject a stable ID such as (S1). Put only the
-language tag and exact requested spoken words inside dialogue tags such as
-<d>[English] ...</d>. Do not translate or rewrite requested dialogue. Keep
-dialogue, singing, and shot-specific sound in the integrated description.
-Use overall_soundscape for ambience, physical action sounds, and non-verbal
-human sounds across the whole video. Use non_diegetic_music for audience-only
-background music, or N/A when no such music is requested.
-
-Return no refusal, policy explanation, apology, translation note, Markdown,
-JSON, headings, or extra commentary. Do not invent extra characters, actions,
-objects, subtitles, logos, watermarks, or reference relationships. Preserve
-reference tokens exactly when they are required by the format.
-"""
+non_diegetic_music: ...
+Describe one continuous, causal path from Picture 1 to Picture 2. Prefer a
+single long take unless the user explicitly requests cuts. The final shot must
+land on Picture 2 at the effective duration.""",
+    "Ref2VA": """Mode: Ref2VA (Reference-to-Video-and-Audio).
+The numbered <Picture N>, <Video N>, and <Audio N> references are role-bounded
+source material, not automatic first or last frames. Output exactly these six
+lowercase sections in this order:
+subject_definitions:
+summary:
+retention_analysis:
+detailed_description:
+overall_soundscape:
+non_diegetic_music:
+Define reference labels once and preserve them in every section. In
+retention_analysis use only fully_preserved, partially_preserved,
+attribute_transfer, or weak_reference for visible references. Keep identity,
+wardrobe, spatial relationships, and voice ownership consistent. Do not add
+an I2VA or FL2VA alignment sentence.""",
+}
 
 
 DEFAULT_SYSTEM_PROMPT = """You are a professional MiniMax H3 image-to-video prompt writer.
@@ -124,17 +163,42 @@ Japanese idea. Return only the English event sentences and no JSON or heading.
 """
 
 
-def build_vision_payload(instruction: str) -> str:
+def build_vision_payload(
+    instruction: str,
+    *,
+    generation_mode: str = "I2VA",
+    reference_label: str = "Picture 1",
+    reference_role: str = "",
+) -> str:
     instruction = (instruction or "").strip()
     if not instruction:
-        instruction = "Describe the reference frame for an image-to-video prompt."
+        instruction = "Describe the reference image for a MiniMax H3 video prompt."
+    if generation_mode == "FL2VA":
+        task = (
+            f"Analyze {reference_label} as a FL2VA keyframe. Report its exact "
+            "visible state, pose, composition, lighting, props, and continuity "
+            "anchors. Do not invent the transition to the other keyframe."
+        )
+    elif generation_mode == "Ref2VA":
+        task = (
+            f"Analyze {reference_label} as a bounded Ref2VA reference. The "
+            f"requested role is: {reference_role or 'preserve only relevant visible facts'}. "
+            "Report facts relevant to that role and explicitly separate them "
+            "from incidental background, pose, people, or styling that must not "
+            "be copied unless requested."
+        )
+    else:
+        task = (
+            f"Analyze {reference_label} as the I2VA first frame. Report visible "
+            "facts only: subjects, pose, clothing, composition, environment, "
+            "lighting, props, and continuity anchors."
+        )
     return (
-        "Analyze the attached I2V reference image for internal prompt context. "
-        "Report visible facts only: subjects, pose and current action, clothing, "
-        "facial expression, composition and framing, environment, lighting, "
-        "props, and continuity anchors. Separate uncertain guesses from visible "
-        "facts. Do not write the final video prompt and do not invent hidden "
-        "details.\n\nUser analysis instruction:\n" + instruction
+        task
+        + "\nSeparate uncertain guesses from visible facts. Do not write the final "
+        "video prompt and do not invent hidden details.\n\nUser analysis "
+        "instruction:\n"
+        + instruction
     )
 
 
@@ -153,20 +217,47 @@ def build_final_system_prompt(
     content_mode: str,
     *,
     has_image: bool,
+    generation_mode: str = "I2VA",
+    reference_count: int = 0,
+    duration_seconds: float = 5.0,
+    final_shot: int = 1,
 ) -> str:
     """Assemble the user instructions with the official H3 output contract."""
+    if generation_mode not in GENERATION_MODES:
+        raise ValueError(f"Unsupported generation mode: {generation_mode}")
     base_prompt = (system_prompt or DEFAULT_SYSTEM_PROMPT).strip()
-    format_prompt = MINIMAX_H3_GUIDE_SYSTEM_PROMPT
-    if has_image:
+    format_prompt = (
+        MINIMAX_H3_GUIDE_SYSTEM_PROMPT
+        + "\n\n"
+        + MODE_PROMPT_INSTRUCTIONS[generation_mode]
+    )
+    if generation_mode == "I2VA" and has_image:
         format_prompt += (
             "\n\nThe first line of the final output must be exactly this line, "
             "followed by one blank line:\n"
             + I2VA_REFERENCE_INSTRUCTION
         )
+    elif generation_mode == "FL2VA":
+        if reference_count < 2:
+            raise ValueError("FL2VA requires two reference images.")
+        format_prompt += (
+            "\n\nThe first line of the final output must be exactly this line, "
+            "followed by one blank line:\n"
+            + fl2va_reference_instruction(duration_seconds, final_shot)
+        )
+    elif generation_mode == "Ref2VA":
+        if reference_count < 1:
+            raise ValueError("Ref2VA requires at least one reference image.")
+        format_prompt += (
+            f"\n\nThere are {reference_count} image reference(s), named <Picture 1> "
+            "through <Picture "
+            + str(reference_count)
+            + ">. Use their bounded roles from the source data."
+        )
     else:
         format_prompt += (
-            "\n\nBecause there is no IMAGE input, do not add an image-alignment "
-            "instruction before the three core fields."
+            "\n\nBecause there is no IMAGE input, use T2VA-style generation and "
+            "do not add an image-alignment instruction before the three core fields."
         )
     if content_mode == "Mature / Non-Graphic":
         format_prompt += "\n\n" + MATURE_CONTENT_SYSTEM_PROMPT
@@ -181,17 +272,46 @@ def ensure_i2va_reference_prefix(text: str, *, has_image: bool) -> str:
     return I2VA_REFERENCE_INSTRUCTION + "\n\n" + result
 
 
+def ensure_mode_alignment_prefix(
+    text: str,
+    *,
+    generation_mode: str,
+    has_image: bool,
+    reference_count: int,
+    duration_seconds: float,
+    final_shot: int = 1,
+) -> str:
+    result = clean_model_text(text)
+    if generation_mode == "I2VA":
+        return ensure_i2va_reference_prefix(result, has_image=has_image)
+    if generation_mode == "FL2VA":
+        if reference_count < 2:
+            raise ValueError("FL2VA requires two reference images.")
+        instruction = fl2va_reference_instruction(duration_seconds, final_shot)
+        if not result.startswith(instruction):
+            result = instruction + "\n\n" + result
+        return result
+    return result
+
+
 def build_user_payload(
     japanese_idea: str,
     image_description: str,
     settings: Dict[str, Any],
     dialogue_text: str,
     event_anchor: str = "",
+    generation_mode: str = "I2VA",
+    reference_facts: Optional[List[Dict[str, str]]] = None,
+    duration_seconds: float = 5.0,
 ) -> str:
     controls = dict(settings or {})
+    controls["generation_mode"] = generation_mode
+    if generation_mode == "FL2VA":
+        controls["duration_seconds"] = float(duration_seconds)
     controls["japanese_idea"] = japanese_idea
     controls["core_event_english"] = event_anchor or ""
     controls["image_facts"] = image_description or ""
+    controls["reference_facts"] = reference_facts or []
     controls["audio"] = {
         "bgm_enabled": bool(settings.get("bgm_enabled", False)),
         "sfx_enabled": bool(settings.get("sfx_enabled", False)),
@@ -221,14 +341,14 @@ def build_user_payload(
         controls["dialogue_text"] = dialogue_text or ""
 
     return (
-        "Create the final MiniMax H3 image-to-video prompt from this source data. "
+        f"Create the final MiniMax H3 {generation_mode} prompt from this source data. "
         "The user idea controls who does what and is authoritative for the core "
-        "event. The image facts describe visual continuity only. Do not invent a "
-        "new action from image facts, and do not let image facts replace a user-"
-        "specified subject or event. The core_event_english field is a literal "
-        "translation anchor and must be preserved exactly. An explicit location "
-        "in that anchor overrides the reference environment; otherwise preserve "
-        "the reference environment.\n\n"
+        "event. Do not invent a new action from image facts. The image facts and "
+        "reference_facts describe visual source data, "
+        "not authority to change the event. The core_event_english field is a "
+        "literal translation anchor and must be preserved exactly. An explicit "
+        "location in that anchor overrides the reference environment; otherwise "
+        "preserve compatible reference details.\n\n"
         + json.dumps(controls, ensure_ascii=False, indent=2)
     )
 
@@ -243,6 +363,35 @@ def clean_model_text(text: str) -> str:
     result = re.sub(r"^Final prompt\s*:\s*", "", result, count=1, flags=re.IGNORECASE)
     if not result:
         raise ValueError("Ollama returned an empty prompt.")
+    return result
+
+
+H3_MAX_CHARS = 7000
+KNOWN_H3_SECTIONS = (
+    "[REFERENCE USE]",
+    "[IDENTITY / CONTINUITY LOCKS]",
+    "[SCENE]",
+    "[SHOT LIST]",
+    "[ACTING]",
+    "[LIGHT AND IMAGE]",
+    "[CAMERA]",
+    "[PRODUCTION SOUND]",
+    "[NEGATIVES]",
+    "[BOUNDARY FRAMES]",
+    "[ACTION]",
+    "[CAMERA AND SOUND]",
+)
+
+
+def post_process_h3_prompt(text: str, generation_mode: str) -> str:
+    """Match Promptor's cleanup contract without changing generated content."""
+    result = clean_model_text(text)
+    result = re.sub(r"\n{3,}", "\n\n", result)
+    result = "\n".join(line.rstrip() for line in result.splitlines()).strip()
+    if len(result) > H3_MAX_CHARS:
+        truncated = result[:H3_MAX_CHARS]
+        cut_point = max(truncated.rfind("."), truncated.rfind("\n"))
+        result = truncated[: cut_point + 1] if cut_point > H3_MAX_CHARS * 0.7 else truncated
     return result
 
 
@@ -334,6 +483,9 @@ def post_ollama_chat(
     messages: List[Dict[str, Any]],
     timeout_seconds: int,
     format_value: object = None,
+    *,
+    temperature: float = 0.2,
+    max_tokens: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not (model or "").strip():
         raise ValueError("Ollama model name is empty.")
@@ -342,8 +494,10 @@ def post_ollama_chat(
         "messages": messages,
         "stream": False,
         "think": False,
-        "options": {"temperature": 0.2},
+        "options": {"temperature": float(temperature)},
     }
+    if max_tokens is not None:
+        payload["options"]["num_predict"] = int(max_tokens)
     if format_value is not None:
         payload["format"] = format_value
     request = urllib.request.Request(
@@ -409,6 +563,19 @@ def _image_description_from_response(response: Dict[str, Any]) -> str:
     return content
 
 
+def parse_reference_roles(text: str) -> Dict[str, str]:
+    roles: Dict[str, str] = {}
+    for line in (text or "").splitlines():
+        match = re.match(
+            r"\s*((?:Image|Picture|ref_image_)\d+)\s*:\s*(.+?)\s*$",
+            line,
+            re.IGNORECASE,
+        )
+        if match:
+            roles[match.group(1).lower()] = match.group(2)
+    return roles
+
+
 class MiniMaxH3PromptEnhancerOllama:
     DESCRIPTION = "日本語の動画アイデアと参照画像から、MiniMax H3向けの英語プロンプトを生成します。"
 
@@ -426,10 +593,7 @@ class MiniMaxH3PromptEnhancerOllama:
                 "location_context": ("STRING", {"default": "", "multiline": True, "tooltip": "場所・背景・環境の補足を入力します。"}),
                 "additional_instruction": ("STRING", {"default": "", "multiline": True, "tooltip": "プロンプト生成への追加指示を入力します。"}),
                 "content_mode": (["General", "Mature / Non-Graphic"], {"default": "General", "tooltip": "通常表現、または成人向け非露骨表現を選択します。"}),
-                "shot_structure": (["single continuous shot", "two shots", "three shots"], {"default": "single continuous shot", "tooltip": "ショット数と映像の構成を選択します。"}),
                 "continuity_priority": (["high", "medium", "low"], {"default": "high", "tooltip": "人物・衣装・背景・光などの連続性の優先度です。"}),
-                "camera_motion": (["static", "pan", "tilt", "dolly in", "dolly out", "tracking", "orbit", "handheld", "zoom", "custom"], {"default": "tracking", "tooltip": "カメラの動きを選択します。"}),
-                "camera_detail": ("STRING", {"default": "", "multiline": True, "tooltip": "カメラの高さ、画角、レンズ感、ピントなどを補足します。"}),
                 "subject_motion": (["subtle", "natural", "expressive", "dynamic", "custom"], {"default": "natural", "tooltip": "被写体の動きの質感を選択します。"}),
                 "motion_intensity": ("FLOAT", {"default": 0.6, "min": 0.0, "max": 1.0, "step": 0.05, "tooltip": "被写体の動きの強さです。"}),
                 "bgm_enabled": ("BOOLEAN", {"default": True, "tooltip": "BGMの指示をプロンプトへ含めます。"}),
@@ -443,9 +607,16 @@ class MiniMaxH3PromptEnhancerOllama:
                 "image_analysis_enabled": ("BOOLEAN", {"default": True, "tooltip": "接続した参照画像をVisionモデルで解析します。"}),
                 "vision_model": (["", *model_choices], {"default": "qwen3-vl:30b-a3b-instruct-q4_K_M", "tooltip": "参照画像を解析するVisionモデルを選択します。空欄ならテキストモデルを使います。"}),
                 "image_analysis_instruction": ("STRING", {"default": "", "multiline": True, "tooltip": "参照画像から読み取る内容への追加指示です。"}),
+                "reference_roles": ("STRING", {"default": "Image1: subject identity, appearance, and wardrobe.\nImage2: location and lighting.\nImage3: prop or costume detail.\nImage4: optional style reference.", "multiline": True, "tooltip": "Ref2VA role map. One line per ImageN."}),
             },
             "optional": {
-                "image": ("IMAGE", {"tooltip": "I2Vの開始フレームとして使う参照画像です。"}),
+                **{
+                    f"ref_image_{index}": (
+                        "IMAGE",
+                        {"tooltip": f"MiniMax H3 Reference to Video ref_image_{index}."},
+                    )
+                    for index in range(MAX_REFERENCE_IMAGES)
+                },
             },
         }
 
@@ -473,10 +644,7 @@ class MiniMaxH3PromptEnhancerOllama:
         location_context: str,
         additional_instruction: str,
         content_mode: str,
-        shot_structure: str,
         continuity_priority: str,
-        camera_motion: str,
-        camera_detail: str,
         subject_motion: str,
         motion_intensity: float,
         bgm_enabled: bool,
@@ -490,12 +658,61 @@ class MiniMaxH3PromptEnhancerOllama:
         image_analysis_enabled: bool,
         vision_model: str,
         image_analysis_instruction: str,
-        image: Optional[object] = None,
+        reference_roles: str = "",
+        ref_image_0: Optional[object] = None,
+        ref_image_1: Optional[object] = None,
+        ref_image_2: Optional[object] = None,
+        ref_image_3: Optional[object] = None,
+        ref_image_4: Optional[object] = None,
+        ref_image_5: Optional[object] = None,
+        ref_image_6: Optional[object] = None,
+        ref_image_7: Optional[object] = None,
+        ref_image_8: Optional[object] = None,
     ):
         if not (japanese_idea or "").strip():
             raise ValueError("Japanese idea is empty. Enter the event to animate.")
         if not (model or "").strip():
             raise ValueError("Ollama model is empty. Enter a text model name.")
+
+        role_map = parse_reference_roles(reference_roles)
+        source_images = []
+        references = (
+            ref_image_0,
+            ref_image_1,
+            ref_image_2,
+            ref_image_3,
+            ref_image_4,
+            ref_image_5,
+            ref_image_6,
+            ref_image_7,
+            ref_image_8,
+        )
+        for index, reference in enumerate(references):
+            if reference is None:
+                continue
+            picture_number = len(source_images) + 1
+            source_images.append(
+                (
+                    f"Picture {picture_number}",
+                    reference,
+                    role_map.get(
+                        f"ref_image_{index}",
+                        role_map.get(
+                            f"image{picture_number}",
+                            role_map.get(
+                                f"picture{picture_number}",
+                                "preserve only relevant visible facts",
+                            ),
+                        ),
+                    ),
+                )
+            )
+
+        # The downstream H3 node determines the actual conditioning path. The
+        # prompt format follows the connected reference count automatically.
+        generation_mode = (
+            "I2VA" if len(source_images) == 1 else "Ref2VA" if source_images else "I2VA"
+        )
 
         try:
             event_response = self.transport(
@@ -514,23 +731,33 @@ class MiniMaxH3PromptEnhancerOllama:
             ) from exc
 
         image_description = ""
-        if image is not None and image_analysis_enabled:
+        reference_facts: List[Dict[str, str]] = []
+        if source_images and image_analysis_enabled:
             selected_vision_model = (vision_model or "").strip() or model.strip()
-            encoded_image = self.image_encoder(image)
-            vision_messages = [{
-                "role": "user",
-                "content": build_vision_payload(image_analysis_instruction),
-                "images": [encoded_image],
-            }]
             try:
-                vision_response = self.transport(
-                    ollama_url,
-                    selected_vision_model,
-                    vision_messages,
-                    int(timeout_seconds),
-                    "json",
-                )
-                image_description = _image_description_from_response(vision_response)
+                for label, source_image, role in source_images:
+                    encoded_image = self.image_encoder(source_image)
+                    vision_messages = [{
+                        "role": "user",
+                        "content": build_vision_payload(
+                            image_analysis_instruction,
+                            generation_mode=generation_mode,
+                            reference_label=label,
+                            reference_role=role,
+                        ),
+                        "images": [encoded_image],
+                    }]
+                    vision_response = self.transport(
+                        ollama_url,
+                        selected_vision_model,
+                        vision_messages,
+                        int(timeout_seconds),
+                        "json",
+                    )
+                    facts = _image_description_from_response(vision_response)
+                    reference_facts.append({"label": label, "role": role, "facts": facts})
+                if generation_mode in ("I2VA", "FL2VA") and reference_facts:
+                    image_description = reference_facts[0]["facts"]
             except Exception as exc:
                 raise ValueError(
                     f"Vision analysis failed using '{selected_vision_model}'. "
@@ -538,13 +765,11 @@ class MiniMaxH3PromptEnhancerOllama:
                 ) from exc
 
         settings = {
+            "reference_roles": reference_roles or "",
             "character_context": character_context or "",
             "location_context": location_context or "",
             "additional_instruction": additional_instruction or "",
-            "shot_structure": shot_structure,
             "continuity_priority": continuity_priority,
-            "camera_motion": camera_motion,
-            "camera_detail": camera_detail or "",
             "subject_motion": subject_motion,
             "motion_intensity": motion_intensity,
             "bgm_enabled": bool(bgm_enabled),
@@ -558,7 +783,9 @@ class MiniMaxH3PromptEnhancerOllama:
         final_system_prompt = build_final_system_prompt(
             system_prompt,
             content_mode,
-            has_image=image is not None,
+            has_image=bool(source_images),
+            generation_mode=generation_mode,
+            reference_count=len(source_images),
         )
         final_messages = [
             {"role": "system", "content": final_system_prompt},
@@ -570,6 +797,8 @@ class MiniMaxH3PromptEnhancerOllama:
                     settings,
                     dialogue_text if dialogue_enabled else "",
                     event_anchor,
+                    generation_mode=generation_mode,
+                    reference_facts=reference_facts,
                 ),
             },
         ]
@@ -580,14 +809,15 @@ class MiniMaxH3PromptEnhancerOllama:
                 final_messages,
                 int(timeout_seconds),
             )
-            english_prompt = apply_audio_constraints(
-                ensure_i2va_reference_prefix(
+            english_prompt = post_process_h3_prompt(
+                ensure_mode_alignment_prefix(
                     extract_chat_content(final_response),
-                    has_image=image is not None,
+                    generation_mode=generation_mode,
+                    has_image=bool(source_images),
+                    reference_count=len(source_images),
+                    duration_seconds=5.0,
                 ),
-                bgm_enabled=bool(bgm_enabled),
-                sfx_enabled=bool(sfx_enabled),
-                dialogue_enabled=bool(dialogue_enabled),
+                generation_mode,
             )
         except Exception as exc:
             raise ValueError(f"Prompt generation failed with Ollama model '{model}': {exc}") from exc

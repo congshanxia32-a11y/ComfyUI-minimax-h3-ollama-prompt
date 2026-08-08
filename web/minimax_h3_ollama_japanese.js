@@ -12,10 +12,7 @@ const LABELS = {
   location_context: "場所・背景設定",
   additional_instruction: "追加指示",
   content_mode: "コンテンツモード",
-  shot_structure: "ショット構成",
   continuity_priority: "連続性の優先度",
-  camera_motion: "カメラワーク",
-  camera_detail: "カメラ詳細",
   subject_motion: "被写体の動き",
   motion_intensity: "動きの強さ",
   bgm_enabled: "BGMを含める",
@@ -32,7 +29,6 @@ const LABELS = {
 };
 
 const SOCKET_LABELS = {
-  image: "参照画像",
   english_prompt: "英語プロンプト出力",
 };
 
@@ -59,7 +55,9 @@ app.registerExtension({
       }
 
       for (const socket of this.inputs || []) {
-        if (SOCKET_LABELS[socket.name]) {
+        if (socket.name.startsWith("ref_image_")) {
+          socket.label = socket.name;
+        } else if (SOCKET_LABELS[socket.name]) {
           socket.label = SOCKET_LABELS[socket.name];
         }
       }
