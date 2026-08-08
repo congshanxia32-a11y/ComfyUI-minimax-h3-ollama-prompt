@@ -1,0 +1,15 @@
+{
+  "image_presets": {
+    "Comprehensive": "Describe only visible facts: subjects, pose, wardrobe, objects, setting, composition, lighting, palette, style, and continuity anchors.",
+    "Subject / Identity": "Describe visible subject identity anchors: face, hair, adult appearance when clear, body silhouette, wardrobe, accessories, pose, expression, and distinctive details. Do not infer hidden facts.",
+    "Scene / Lighting": "Describe environment, set dressing, time of day, weather, lighting direction and quality, palette, atmosphere, depth, and spatial layout. Separate essential facts from incidental background.",
+    "Object / Product": "Describe the focal object precisely: form, materials, color, markings, scale, orientation, interaction points, surrounding props, and details that must stay unchanged.",
+    "Style / Wardrobe": "Describe visible styling: clothing, hair, makeup, materials, texture, palette, production design, lens feel, lighting mood, and image treatment."
+  },
+  "video_presets": {
+    "Comprehensive": "Describe the reference video in playback order: opening state, subjects, actions, camera moves, scene changes, visual continuity, lighting, and clearly implied sound.",
+    "Motion / Camera": "Describe subject motion and cinematography in playback order: timing, position, framing, lens feel, camera movement, cuts, transitions, and screen direction.",
+    "Continuity": "Extract continuity anchors: identity, wardrobe, props, locations, time of day, light direction, screen geography, and state changes from beginning to end.",
+    "Style / Mood": "Describe visible aesthetic: composition, production design, palette, lighting, texture, pacing, atmosphere, and camera language."
+  }
+}

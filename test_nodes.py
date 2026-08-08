@@ -22,11 +22,16 @@ from nodes import (
     post_ollama_chat,
     extract_event_anchor,
     get_ollama_model_choices,
+    parse_reference_roles,
+    post_process_h3_prompt,
 )
 
 
 def make_generate_kwargs(
-    japanese_idea="A woman walks.", model="prompt-model", content_mode="General"
+    japanese_idea="A woman walks.",
+    model="prompt-model",
+    content_mode="General",
+    reference_roles="Image1: subject identity.\nImage2: background.",
 ):
     return {
         "ollama_url": "http://ollama",
@@ -38,10 +43,8 @@ def make_generate_kwargs(
         "location_context": "",
         "additional_instruction": "",
         "content_mode": content_mode,
-        "shot_structure": "single continuous shot",
+        "reference_roles": reference_roles,
         "continuity_priority": "high",
-        "camera_motion": "tracking",
-        "camera_detail": "",
         "subject_motion": "natural",
         "motion_intensity": 0.6,
         "bgm_enabled": False,
@@ -73,23 +76,60 @@ class FakeResponse:
 
 
 class PromptHelpersTests(unittest.TestCase):
-    def test_final_system_prompt_requires_official_h3_i2v_fields(self):
+    def test_final_system_prompt_requires_official_i2va_three_fields(self):
         prompt = build_final_system_prompt("Custom instructions.", "General", has_image=True)
 
         self.assertIn(I2VA_REFERENCE_INSTRUCTION, prompt)
-        self.assertIn("integrated_multimodal_description", prompt)
-        self.assertIn("overall_soundscape", prompt)
-        self.assertIn("non_diegetic_music", prompt)
+        self.assertIn("<Picture 1>", I2VA_REFERENCE_INSTRUCTION)
+        self.assertIn("integrated_multimodal_description:", prompt)
+        self.assertIn("overall_soundscape:", prompt)
+        self.assertIn("non_diegetic_music:", prompt)
         self.assertIn("<d>[English]", prompt)
         self.assertIn("Push In", prompt)
         self.assertIn("Tracking Shot", prompt)
-        self.assertIn("Do not use the full-reference six-section format", prompt)
 
     def test_final_system_prompt_uses_t2va_without_image_prefix(self):
         prompt = build_final_system_prompt("Custom instructions.", "General", has_image=False)
 
         self.assertNotIn(I2VA_REFERENCE_INSTRUCTION, prompt)
         self.assertIn("T2VA", prompt)
+
+    def test_final_system_prompt_builds_fl2va_alignment(self):
+        prompt = build_final_system_prompt(
+            "Custom instructions.",
+            "General",
+            has_image=True,
+            generation_mode="FL2VA",
+            reference_count=2,
+            duration_seconds=10,
+        )
+        self.assertIn("FL2VA", prompt)
+        self.assertIn("Picture 2 (from Shot 1) aligns with the 10.00-second mark", prompt)
+        self.assertNotIn(I2VA_REFERENCE_INSTRUCTION, prompt)
+
+    def test_final_system_prompt_builds_official_ref2va_sections(self):
+        prompt = build_final_system_prompt(
+            "Custom instructions.",
+            "General",
+            has_image=True,
+            generation_mode="Ref2VA",
+            reference_count=2,
+        )
+        self.assertIn("Ref2VA", prompt)
+        self.assertIn("subject_definitions:", prompt)
+        self.assertIn("retention_analysis:", prompt)
+        self.assertIn("detailed_description:", prompt)
+        self.assertNotIn(I2VA_REFERENCE_INSTRUCTION, prompt)
+
+    def test_reference_roles_parse_image_lines(self):
+        roles = parse_reference_roles("Image1: face and wardrobe.\nImage2: location.")
+        self.assertEqual(roles["image1"], "face and wardrobe.")
+        self.assertEqual(roles["image2"], "location.")
+
+    def test_post_process_h3_prompt_limits_output(self):
+        result = post_process_h3_prompt("```text\n" + ("A. " * 4000) + "\n```", "I2VA")
+        self.assertLessEqual(len(result), 7000)
+        self.assertNotIn("```", result)
 
     def test_user_payload_contains_idea_image_facts_and_enabled_controls(self):
         payload = build_user_payload(
@@ -219,7 +259,15 @@ class TransportTests(unittest.TestCase):
         self.assertIsInstance(required["model"][0], list)
         self.assertIsInstance(required["vision_model"][0], list)
         self.assertIn("content_mode", required)
-        self.assertNotIn("duration_seconds", required)
+        self.assertIn("reference_roles", required)
+        for name in ("generation_mode", "duration_seconds", "shot_structure", "camera_motion", "camera_detail"):
+            self.assertNotIn(name, required)
+        optional = MiniMaxH3PromptEnhancerOllama.INPUT_TYPES()["optional"]
+        self.assertEqual(
+            list(optional), [f"ref_image_{index}" for index in range(9)]
+        )
+        self.assertNotIn("image", optional)
+        self.assertNotIn("reference_image_1", optional)
         self.assertNotIn("aspect_ratio", required)
         self.assertNotIn("fps", required)
 
@@ -297,11 +345,10 @@ class NodeFlowTests(unittest.TestCase):
     def test_generate_without_image_makes_one_final_call(self):
         result = self.node.generate(
             **make_generate_kwargs(japanese_idea="A woman walks.", model="prompt-model"),
-            image=None,
         )
         self.assertEqual(len(result), 1)
         self.assertIn("English prompt", result[0])
-        self.assertIn("No background music.", result[0])
+        self.assertNotIn("Audio constraints:", result[0])
         self.assertEqual(len(self.fake_calls), 2)
         self.assertIsNone(self.fake_calls[0]["format_value"])
         self.assertEqual(self.fake_calls[1]["model"], "prompt-model")
@@ -310,26 +357,54 @@ class NodeFlowTests(unittest.TestCase):
     def test_generate_with_image_makes_vision_then_final_call(self):
         result = self.node.generate(
             **make_generate_kwargs(japanese_idea="A woman walks.", model="prompt-model"),
-            image=torch.zeros((1, 8, 8, 3), dtype=torch.float32),
+            ref_image_0=torch.zeros((1, 8, 8, 3), dtype=torch.float32),
         )
         self.assertEqual(len(result), 1)
         self.assertIn("English prompt", result[0])
-        self.assertIn("No background music.", result[0])
         self.assertTrue(result[0].startswith(I2VA_REFERENCE_INSTRUCTION + "\n\n"))
         self.assertEqual(len(self.fake_calls), 3)
         self.assertIn("image facts", self.fake_calls[2]["messages"][1]["content"])
         self.assertIn("A woman walks", self.fake_calls[2]["messages"][1]["content"])
 
+    def test_generate_automatically_uses_ref2va_for_multiple_references(self):
+        result = self.node.generate(
+            **make_generate_kwargs(
+                japanese_idea="A woman sits down.",
+            ),
+            ref_image_0=torch.zeros((1, 8, 8, 3), dtype=torch.float32),
+            ref_image_1=torch.ones((1, 8, 8, 3), dtype=torch.float32),
+        )
+        self.assertNotIn(I2VA_REFERENCE_INSTRUCTION, result[0])
+        self.assertIn("subject_definitions:", self.fake_calls[-1]["messages"][0]["content"])
+        self.assertIn("Ref2VA", self.fake_calls[-1]["messages"][1]["content"])
+        self.assertEqual(len(self.fake_calls), 4)
+
+    def test_generate_ref2va_analyzes_role_bounded_references(self):
+        result = self.node.generate(
+            **make_generate_kwargs(
+                japanese_idea="A woman opens a door.",
+                reference_roles="Image1: subject identity.\nImage2: door and location.",
+            ),
+            ref_image_0=torch.zeros((1, 8, 8, 3), dtype=torch.float32),
+            ref_image_1=torch.ones((1, 8, 8, 3), dtype=torch.float32),
+        )
+        self.assertNotIn(I2VA_REFERENCE_INSTRUCTION, result[0])
+        final_system = self.fake_calls[-1]["messages"][0]["content"]
+        final_payload = self.fake_calls[-1]["messages"][1]["content"]
+        self.assertIn("subject_definitions:", final_system)
+        self.assertIn("retention_analysis:", final_system)
+        self.assertIn("Image1", final_payload)
+        self.assertIn("subject identity", final_payload)
+        self.assertEqual(len(self.fake_calls), 4)
+
     def test_generate_rejects_blank_idea_and_model(self):
         with self.assertRaises(ValueError):
             self.node.generate(
                 **make_generate_kwargs(japanese_idea="", model="prompt-model"),
-                image=None,
             )
         with self.assertRaises(ValueError):
             self.node.generate(
                 **make_generate_kwargs(japanese_idea="A woman walks.", model=""),
-                image=None,
             )
 
     def test_generate_mature_mode_appends_guardrails_and_omits_removed_controls(self):
@@ -339,15 +414,14 @@ class NodeFlowTests(unittest.TestCase):
                 model="prompt-model",
                 content_mode="Mature / Non-Graphic",
             ),
-            image=None,
         )
         self.assertEqual(len(result), 1)
         self.assertIn("English prompt", result[0])
-        self.assertIn("No background music.", result[0])
         final_system = self.fake_calls[-1]["messages"][0]["content"]
         final_payload = self.fake_calls[-1]["messages"][1]["content"]
         self.assertIn("18+", final_system)
         self.assertIn("non-graphic", final_system.lower())
+        self.assertIn("integrated_multimodal_description:", final_system)
         self.assertNotIn("duration_seconds", final_payload)
         self.assertNotIn("aspect_ratio", final_payload)
         self.assertNotIn("fps", final_payload)
